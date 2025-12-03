@@ -26,12 +26,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
 import coil.compose.AsyncImage
 import coil.imageLoader
+import com.google.ai.edge.examples.image_segmentation.R
 import com.google.ai.edge.examples.image_segmentation.UiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -134,10 +138,13 @@ fun GalleryScreen(
     }
 
     if (uiState.overlayInfo != null) {
+      val backgroundBitmap = ImageBitmap.imageResource(R.drawable.background)
+        .asAndroidBitmap()
       SegmentationOverlay(
-        modifier = Modifier.fillMaxSize(),
         overlayInfo = uiState.overlayInfo,
         uiState.lensFacing,
+        backgroundBitmap = backgroundBitmap,
+        modifier = Modifier.fillMaxSize(),
       )
     }
   }

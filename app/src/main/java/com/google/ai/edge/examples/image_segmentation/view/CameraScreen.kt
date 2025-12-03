@@ -42,12 +42,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.ai.edge.examples.image_segmentation.R
 import com.google.ai.edge.examples.image_segmentation.UiState
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -90,10 +94,13 @@ fun CameraScreen(
       lensFacing = uiState.lensFacing,
     )
     if (uiState.overlayInfo != null) {
+      val backgroundBitmap = ImageBitmap.imageResource(R.drawable.background)
+        .asAndroidBitmap()
       SegmentationOverlay(
-        modifier = Modifier.fillMaxSize(),
         overlayInfo = uiState.overlayInfo,
-        uiState.lensFacing,
+        lensFacing = uiState.lensFacing,
+        backgroundBitmap = backgroundBitmap,
+        modifier = Modifier.fillMaxSize(),
       )
     }
   }
