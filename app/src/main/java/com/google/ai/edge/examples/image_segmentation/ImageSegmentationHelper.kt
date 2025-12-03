@@ -66,7 +66,7 @@ class ImageSegmentationHelper(private val context: Context) {
         val model =
           CompiledModel.create(
             context.assets,
-            "selfie_multiclass.tflite",
+            "semsegm_with_metadata.tflite",
             CompiledModel.Options(toAccelerator(acceleratorEnum)),
             null,
           )
