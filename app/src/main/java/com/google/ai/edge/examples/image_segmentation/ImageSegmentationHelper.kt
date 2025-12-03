@@ -23,12 +23,10 @@ import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.graphics.scale
+import com.google.ai.edge.examples.image_segmentation.TensorUtils.logTensorStats
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
-import com.google.ai.edge.examples.image_segmentation.TensorUtils.logTensorStats
-import java.nio.ByteBuffer
 import java.nio.FloatBuffer
-import java.util.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,8 +50,6 @@ class ImageSegmentationHelper(private val context: Context) {
 
   private val _error = MutableSharedFlow<Throwable?>()
 
-  private val coloredLabels: List<ColoredLabel> = coloredLabels()
-
   // Accessed only with singleThreadDispatcher.
   private var segmenter: Segmenter? = null
   private val singleThreadDispatcher = Dispatchers.IO.limitedParallelism(1, "ModelDispatcher")
@@ -70,7 +66,7 @@ class ImageSegmentationHelper(private val context: Context) {
             CompiledModel.Options(toAccelerator(acceleratorEnum)),
             null,
           )
-        segmenter = Segmenter(model, coloredLabels)
+        segmenter = Segmenter(model)
         Log.d(TAG, "Created an image segmenter")
       }
     } catch (e: Exception) {
@@ -95,7 +91,11 @@ class ImageSegmentationHelper(private val context: Context) {
   suspend fun segment(bitmap: Bitmap, rotationDegrees: Int) {
     try {
       withContext(singleThreadDispatcher) {
-        segmenter?.segment(bitmap, rotationDegrees)?.let { if (isActive) _segmentation.emit(it) }
+        segmenter?.segment(bitmap, rotationDegrees)?.let { segmentationResult ->
+          if (isActive) {
+            _segmentation.emit(segmentationResult)
+          }
+        }
       }
     } catch (e: Exception) {
       Log.i(TAG, "Image segment error occurred: ${e.message}")
@@ -105,7 +105,6 @@ class ImageSegmentationHelper(private val context: Context) {
 
   private class Segmenter(
     private val model: CompiledModel,
-    private val coloredLabels: List<ColoredLabel>,
   ) {
     private val inputBuffers = model.createInputBuffers()
     private val outputBuffers = model.createOutputBuffers()
@@ -120,13 +119,14 @@ class ImageSegmentationHelper(private val context: Context) {
     fun segment(bitmap: Bitmap, rotationDegrees: Int): SegmentationResult {
       val totalStartTime = SystemClock.uptimeMillis()
       val rotation = -rotationDegrees / 90
-      val (h, w) = Pair(256, 256)
+      val height = INPUT_SIZE
+      val width = INPUT_SIZE
 
       // Preprocessing timing
       val preprocessStartTime = SystemClock.uptimeMillis()
-      var image = bitmap.scale(w, h, true)
+      var image = bitmap.scale(width, height, true)
       image = rot90Clockwise(image, rotation)
-      val inputFloatArray = normalize(image, 127.5f, 127.5f)
+      val inputFloatArray = normalize(image, MEAN, STDDEV)
       val preprocessTime = SystemClock.uptimeMillis() - preprocessStartTime
       Log.d(TAG, "Preprocessing time: $preprocessTime ms")
 
@@ -149,22 +149,23 @@ class ImageSegmentationHelper(private val context: Context) {
         return image
       }
 
-      val (w, h) = Pair(image.width, image.height)
-
+      val width = image.width
+      val height = image.height
       val matrix = Matrix()
-      matrix.postTranslate(w * -0.5f, h * -0.5f)
+      matrix.postTranslate(width * -0.5f, height * -0.5f)
       matrix.postRotate(-90f * effectiveRotation)
-      val newW = if (effectiveRotation % 2 == 0) w else h
-      val newH = if (effectiveRotation % 2 == 0) h else w
+      val newW = if (effectiveRotation % 2 == 0) width else height
+      val newH = if (effectiveRotation % 2 == 0) height else width
       matrix.postTranslate(newW * 0.5f, newH * 0.5f)
-      return Bitmap.createBitmap(image, 0, 0, w, h, matrix, false)
+      return Bitmap.createBitmap(image, 0, 0, width, height, matrix, false)
     }
 
     private fun normalize(image: Bitmap, mean: Float, stddev: Float): FloatArray {
-      val (width, height) = Pair(image.width, image.height)
+      val width = image.width
+      val height = image.height
       val numPixels = width * height
       val pixelsIntArray = IntArray(numPixels)
-      val outputFloatArray = FloatArray(numPixels * 3) // 3 channels (R, G, B)
+      val outputFloatArray = FloatArray(numPixels * INPUT_CHANNELS) // 3 channels (R, G, B)
 
       image.getPixels(pixelsIntArray, 0, width, 0, 0, width, height)
 
@@ -172,26 +173,21 @@ class ImageSegmentationHelper(private val context: Context) {
         val pixel = pixelsIntArray[i]
 
         // Extract channels (ARGB_8888 format assumed)
-        val (r, g, b) =
-          Triple(
-            Color.red(pixel).toFloat(),
-            Color.green(pixel).toFloat(),
-            Color.blue(pixel).toFloat(),
-          )
+        val red = Color.red(pixel).toFloat()
+        val green = Color.green(pixel).toFloat()
+        val blue = Color.blue(pixel).toFloat()
 
         // Normalize and store in interleaved format
-        val outputBaseIndex = i * 3
-        outputFloatArray[outputBaseIndex + 0] = (r - mean) / stddev // Red
-        outputFloatArray[outputBaseIndex + 1] = (g - mean) / stddev // Green
-        outputFloatArray[outputBaseIndex + 2] = (b - mean) / stddev // Blue
+        val outputBaseIndex = i * INPUT_CHANNELS
+        outputFloatArray[outputBaseIndex + 0] = (red - mean) / stddev // Red
+        outputFloatArray[outputBaseIndex + 1] = (green - mean) / stddev // Green
+        outputFloatArray[outputBaseIndex + 2] = (blue - mean) / stddev // Blue
       }
 
       return outputFloatArray
     }
 
     private fun segment(inputFloatArray: FloatArray): Segmentation {
-      val (h, w, c) = Triple(256, 256, 6)
-
       // MODEL EXECUTION PHASE
       val modelExecStartTime = SystemClock.uptimeMillis()
 
@@ -227,7 +223,11 @@ class ImageSegmentationHelper(private val context: Context) {
       val postprocessStartTime = SystemClock.uptimeMillis()
 
       // Process mask from model output
-      val inferenceData = InferenceData(width = w, height = h, channels = c, buffer = outputBuffer)
+      val inferenceData = InferenceData(
+        width = OUTPUT_SIZE,
+        height = OUTPUT_SIZE,
+        buffer = outputBuffer,
+      )
       val mask = processImage(inferenceData)
 
       val postprocessTime = SystemClock.uptimeMillis() - postprocessStartTime
@@ -235,27 +235,16 @@ class ImageSegmentationHelper(private val context: Context) {
 
       return Segmentation(
         listOf(Mask(mask, inferenceData.width, inferenceData.height)),
-        coloredLabels,
       )
     }
 
-    private fun processImage(inferenceData: InferenceData): ByteBuffer {
-      val mask = ByteBuffer.allocateDirect(inferenceData.width * inferenceData.height)
+    private fun processImage(inferenceData: InferenceData): FloatBuffer {
+      val mask = FloatBuffer.allocate(inferenceData.width * inferenceData.height)
       for (i in 0 until inferenceData.height) {
         for (j in 0 until inferenceData.width) {
-          val offset = inferenceData.channels * (i * inferenceData.width + j)
-
-          var maxIndex = 0
-          var maxValue = inferenceData.buffer.get(offset)
-
-          for (index in 1 until inferenceData.channels) {
-            if (inferenceData.buffer.get(offset + index) > maxValue) {
-              maxValue = inferenceData.buffer.get(offset + index)
-              maxIndex = index
-            }
-          }
-
-          mask.put(i * inferenceData.width + j, maxIndex.toByte())
+          val offset = i * inferenceData.width + j
+          val value = inferenceData.buffer.get(offset)
+          mask.put(i * inferenceData.width + j, value)
         }
       }
 
@@ -263,53 +252,9 @@ class ImageSegmentationHelper(private val context: Context) {
     }
   }
 
-  private fun coloredLabels(): List<ColoredLabel> {
-    val labels =
-      listOf(
-        "background",
-        "aeroplane",
-        "bicycle",
-        "bird",
-        "boat",
-        "bottle",
-        "bus",
-        "car",
-        "cat",
-        "chair",
-        "cow",
-        "dining table",
-        "dog",
-        "horse",
-        "motorbike",
-        "person",
-        "potted plant",
-        "sheep",
-        "sofa",
-        "train",
-        "tv",
-        "------",
-      )
-    val colors = MutableList(labels.size) { ColoredLabel(labels[0], "", Color.BLACK) }
+  data class Mask(val data: FloatBuffer, val width: Int, val height: Int)
 
-    val random = Random()
-    val goldenRatioConjugate = 0.618033988749895
-    var hue = random.nextDouble()
-
-    for (idx in 1 until labels.size) {
-      hue += goldenRatioConjugate
-      hue %= 1.0
-      val color = Color.HSVToColor(floatArrayOf(hue.toFloat() * 360, 0.7f, 0.8f))
-      colors[idx] = ColoredLabel(labels[idx], "", color)
-    }
-
-    return colors
-  }
-
-  data class Mask(val data: ByteBuffer, val width: Int, val height: Int)
-
-  data class Segmentation(val masks: List<Mask>, val coloredLabels: List<ColoredLabel>)
-
-  data class ColoredLabel(val label: String, val displayName: String, val argb: Int)
+  data class Segmentation(val masks: List<Mask>)
 
   enum class AcceleratorEnum {
     CPU,
@@ -321,12 +266,16 @@ class ImageSegmentationHelper(private val context: Context) {
   data class InferenceData(
     val width: Int,
     val height: Int,
-    val channels: Int,
     val buffer: FloatBuffer,
   )
 
   private companion object {
     const val TAG = "ImageSegmentation"
+    const val INPUT_SIZE = 32
+    const val INPUT_CHANNELS = 3
+    private const val MEAN = 0.0f
+    private const val STDDEV = 255.0f
+    const val OUTPUT_SIZE = 32
 
     fun toAccelerator(acceleratorEnum: AcceleratorEnum): Accelerator {
       return when (acceleratorEnum) {

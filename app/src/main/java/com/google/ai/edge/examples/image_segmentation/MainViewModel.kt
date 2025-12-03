@@ -18,6 +18,7 @@ package com.google.ai.edge.examples.image_segmentation
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageProxy
@@ -50,6 +51,8 @@ class MainViewModel(private val imageSegmentationHelper: ImageSegmentationHelper
           }
         }
       }
+
+    private const val MAX_ALPHA: Int = 255
   }
 
   init {
@@ -58,8 +61,8 @@ class MainViewModel(private val imageSegmentationHelper: ImageSegmentationHelper
 
   private var segmentJob: Job? = null
 
-  private val segmentationUiShareFlow =
-    MutableStateFlow<Pair<OverlayInfo?, Long>>(Pair(null, 0L)).also { flow ->
+  private val segmentationUiShareFlow = MutableStateFlow<Pair<OverlayInfo?, Long>>(Pair(null, 0L))
+    .also { flow ->
       viewModelScope.launch {
         imageSegmentationHelper.segmentation
           .filter { it.segmentation.masks.isNotEmpty() }
@@ -72,14 +75,10 @@ class MainViewModel(private val imageSegmentationHelper: ImageSegmentationHelper
             val pixelSize = width * height
             val pixels = IntArray(pixelSize)
 
-            val colorLabels =
-              segmentation.coloredLabels.mapIndexed { index, coloredLabel ->
-                ColorLabel(index, coloredLabel.label, coloredLabel.argb)
-              }
             // Set color for pixels
             for (i in 0 until pixelSize) {
-              val colorLabel = colorLabels[maskArray[i].toInt()]
-              val color = colorLabel.getColor()
+              val maskValue = maskArray[i]
+              val color = Color.argb((MAX_ALPHA * maskValue).toInt(), 0, 0, 0)
               pixels[i] = color
             }
             // Get image info
